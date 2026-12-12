@@ -35,13 +35,18 @@ const initializeSocket = (httpServer) => {
             socket.tokenExpiresAt = decoded.exp * 1000;
 
             next();
-        } catch {
+        } catch (error) {
+            console.warn("Socket authentication rejected:", error.message);
             next(new Error("Invalid or expired token"));
         }
     });
 
     io.on("connection", (socket) => {
-        console.log("Authenticated socket connected:", socket.userId);
+        console.log("Authenticated socket connected:", {
+            socketId: socket.id,
+            userId: socket.userId,
+            transport: socket.conn.transport.name
+        });
 
         const joinedRooms = new Set();
         const pendingSubscriptions = new Set();
@@ -50,11 +55,17 @@ const initializeSocket = (httpServer) => {
         const remainingTime = socket.tokenExpiresAt - Date.now();
 
         if (remainingTime <= 0) {
+            socket.emit("auth:expired", {
+                message: "Authentication token expired"
+            });
             socket.disconnect(true);
             return;
         }
 
         const expiryTimer = setTimeout(() => {
+            socket.emit("auth:expired", {
+                message: "Authentication token expired"
+            });
             socket.disconnect(true);
         }, remainingTime);
 
@@ -141,9 +152,14 @@ const initializeSocket = (httpServer) => {
             }
         });
 
-        socket.on("disconnect", () => {
+        socket.on("disconnect", (reason) => {
             clearTimeout(expiryTimer);
-            console.log("Socket disconnected:", socket.userId);
+            console.log("Socket disconnected:", {
+                socketId: socket.id,
+                userId: socket.userId,
+                reason,
+                transport: socket.conn.transport.name
+            });
         });
     });
 

@@ -3,6 +3,22 @@
 WebhookHub is a full-stack webhook monitoring and debugging platform that allows developers to create webhook endpoints, receive HTTP requests, inspect captured payloads, and monitor incoming events in real time.
 
 The platform provides persistent webhook capture storage, an interactive request inspector, and real-time event delivery using Socket.IO.
+## Screenshots
+
+### 1. Login Page
+![Login Page](screenshots/login.png)
+
+### 2. Endpoint Dashboard
+![Endpoint Dashboard](screenshots/dashboard.png)
+
+### 3. Capture Inspector
+![Capture Inspector](screenshots/capture-inspector.png)
+
+### 4. Capture Details
+![Capture Details](screenshots/capture-details.png)
+
+### 5. Real-time Webhook Updates
+![Real-time Updates](screenshots/realtime-updates.png)
 
 ## Features
 

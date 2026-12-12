@@ -1,6 +1,6 @@
 
-import { useEffect, useState } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useNavigate, useParams, Link } from "react-router-dom";
 
 import {
   getCaptures,
@@ -8,6 +8,12 @@ import {
 } from "../services/captures";
 
 import { createSocketConnection } from "../services/socket";
+import {
+  addCaptureIfMissing,
+  getCaptureRows,
+  mergeCaptureRows,
+} from "../services/captureHistory";
+import { startInspectorSocket } from "../services/inspectorSocket";
 import { useAuth } from "../context/useAuth";
 
 import "./EndpointDetails.css";
@@ -189,7 +195,8 @@ function CaptureInspector({ capture, onClose }) {
 
 export default function EndpointDetails() {
   const { id } = useParams();
-  const { token } = useAuth();
+  const { token, logout } = useAuth();
+  const navigate = useNavigate();
 
   const [captures, setCaptures] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -197,42 +204,71 @@ export default function EndpointDetails() {
   const [socketStatus, setSocketStatus] = useState("Connecting");
   const [selectedCapture, setSelectedCapture] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const historyRequestId = useRef(0);
+  const isMounted = useRef(false);
 
-  // Load existing captures
+  const reloadCaptureHistory = useCallback(async () => {
+    const requestId = ++historyRequestId.current;
+
+    try {
+      const response = await getCaptures(id, 1);
+      const rows = getCaptureRows(response);
+
+      if (!isMounted.current || requestId !== historyRequestId.current) {
+        return;
+      }
+
+      setCaptures((currentRows) => mergeCaptureRows(currentRows, rows));
+      setError("");
+    } catch (err) {
+      console.error("Load captures error:", err);
+
+      if (isMounted.current && requestId === historyRequestId.current) {
+        setError(
+          err.response?.data?.message || "Unable to load webhook captures."
+        );
+      }
+    }
+  }, [id]);
+
   useEffect(() => {
     let active = true;
 
-    async function loadCaptures() {
+    async function loadInitialCaptureHistory() {
+      const requestId = ++historyRequestId.current;
+      isMounted.current = true;
+      setLoading(true);
+
       try {
-        setLoading(true);
-        setError("");
+        const response = await getCaptures(id, 1);
+        const rows = getCaptureRows(response);
 
-        // getCaptures already returns response.data
-        const data = await getCaptures(id, 1);
-
-        if (active) {
-          setCaptures(data.captures || []);
+        if (active && requestId === historyRequestId.current) {
+          setCaptures((currentRows) =>
+            mergeCaptureRows(currentRows, rows)
+          );
+          setError("");
         }
       } catch (err) {
         console.error("Load captures error:", err);
 
-        if (active) {
+        if (active && requestId === historyRequestId.current) {
           setError(
-            err.response?.data?.message ||
-              "Unable to load webhook captures."
+            err.response?.data?.message || "Unable to load webhook captures."
           );
         }
       } finally {
-        if (active) {
+        if (active && requestId === historyRequestId.current) {
           setLoading(false);
         }
       }
     }
 
-    loadCaptures();
+    loadInitialCaptureHistory();
 
     return () => {
       active = false;
+      isMounted.current = false;
     };
   }, [id]);
 
@@ -240,50 +276,29 @@ export default function EndpointDetails() {
   useEffect(() => {
     if (!token || !id) return;
 
-    const socket = createSocketConnection(token);
-
-    socket.on("connect", () => {
-      setSocketStatus("Connected");
-      socket.emit("subscribe:endpoint", id);
-    });
-
-    socket.on("disconnect", () => {
-      setSocketStatus("Disconnected");
-    });
-
-    socket.on("connect_error", () => {
-      setSocketStatus("Connection error");
-    });
-
-    socket.on("subscription:success", () => {
-      setSocketStatus("Connected");
-    });
-
-    socket.on("subscription:error", () => {
-      setSocketStatus("Subscription failed");
-    });
-
-    // Receive new webhook captures
-    socket.on("webhook:received", (capture) => {
-      setCaptures((previousCaptures) => {
-        const captureId = capture._id || capture.id;
-
-        const alreadyExists = previousCaptures.some(
-          (item) => (item._id || item.id) === captureId
-        );
-
-        if (alreadyExists) {
-          return previousCaptures;
+    const cleanupSocket = startInspectorSocket(
+      createSocketConnection,
+      token,
+      id,
+      {
+        reloadHistory: () => reloadCaptureHistory(),
+        onStatus: setSocketStatus,
+        onCapture: (capture) => {
+          setCaptures((currentRows) =>
+            addCaptureIfMissing(currentRows, capture)
+          );
+        },
+        onAuthenticationError: () => {
+          logout();
+          navigate("/login", { replace: true });
         }
-
-        return [capture, ...previousCaptures];
-      });
-    });
+      }
+    );
 
     return () => {
-      socket.disconnect();
+      cleanupSocket("unmount or endpoint/auth dependency change");
     };
-  }, [id, token]);
+  }, [id, token, logout, navigate, reloadCaptureHistory]);
 
   // Fetch individual capture details
   async function handleViewDetails(captureId) {
