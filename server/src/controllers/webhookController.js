@@ -83,7 +83,17 @@ export const receiveWebhook = async (req, res) => {
         try {
             getIO()
                 .to(`endpoint:${endpoint._id}`)
-                .emit("webhook:received", capture);
+                .emit("webhook:received", {
+                    _id: capture._id,
+                    endpointId: capture.endpointId,
+                    method: capture.method,
+                    headers: capture.headers,
+                    query: capture.query,
+                    body: capture.body,
+                    contentType: capture.contentType,
+                    receivedAt: capture.receivedAt,
+                    expiresAt: capture.expiresAt
+                });
         } catch (socketError) {
             console.error("Socket notification failed:", socketError.message);
         }

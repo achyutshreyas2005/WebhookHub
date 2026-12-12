@@ -1,31 +1,41 @@
+
 import { Server } from "socket.io";
 import jwt from "jsonwebtoken";
+import mongoose from "mongoose";
 import Endpoint from "../models/Endpoint.js";
 
 let io;
 
+const MAX_SUBSCRIPTIONS = 10;
+
 const initializeSocket = (httpServer) => {
     io = new Server(httpServer, {
         cors: {
-            origin: "http://localhost:5173",
+            origin: process.env.CLIENT_URL || "http://localhost:5173",
             methods: ["GET", "POST"]
         }
     });
 
-    // Authenticate every socket connection
+    // Authenticate every socket connection.
     io.use((socket, next) => {
         try {
-            const token = socket.handshake.auth.token;
+            const token = socket.handshake.auth?.token;
 
-            if (!token) {
+            if (!token || !process.env.JWT_SECRET) {
                 return next(new Error("Authentication required"));
             }
 
             const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+            if (!decoded.sub || !decoded.exp) {
+                return next(new Error("Invalid authentication token"));
+            }
+
             socket.userId = decoded.sub;
+            socket.tokenExpiresAt = decoded.exp * 1000;
 
             next();
-        } catch (error) {
+        } catch {
             next(new Error("Invalid or expired token"));
         }
     });
@@ -33,12 +43,51 @@ const initializeSocket = (httpServer) => {
     io.on("connection", (socket) => {
         console.log("Authenticated socket connected:", socket.userId);
 
+        const joinedRooms = new Set();
+
+        // Disconnect when the JWT expires.
+        const remainingTime = socket.tokenExpiresAt - Date.now();
+
+        if (remainingTime <= 0) {
+            socket.disconnect(true);
+            return;
+        }
+
+        const expiryTimer = setTimeout(() => {
+            socket.disconnect(true);
+        }, remainingTime);
+
         socket.on("subscribe:endpoint", async (endpointId) => {
             try {
+                // Validate the MongoDB ObjectId.
+                if (
+                    typeof endpointId !== "string" ||
+                    !mongoose.Types.ObjectId.isValid(endpointId)
+                ) {
+                    socket.emit("subscription:error", {
+                        message: "Invalid endpoint ID"
+                    });
+                    return;
+                }
+
+                // Avoid duplicate subscriptions.
+                if (joinedRooms.has(endpointId)) {
+                    return;
+                }
+
+                // Limit the number of endpoint subscriptions.
+                if (joinedRooms.size >= MAX_SUBSCRIPTIONS) {
+                    socket.emit("subscription:error", {
+                        message: "Maximum endpoint subscriptions reached"
+                    });
+                    return;
+                }
+
+                // Verify that the endpoint belongs to this user.
                 const endpoint = await Endpoint.findOne({
                     _id: endpointId,
                     ownerId: socket.userId
-                });
+                }).select("_id");
 
                 if (!endpoint) {
                     socket.emit("subscription:error", {
@@ -47,13 +96,18 @@ const initializeSocket = (httpServer) => {
                     return;
                 }
 
-                socket.join(`endpoint:${endpointId}`);
+                const room = `endpoint:${endpoint._id}`;
+
+                socket.join(room);
+                joinedRooms.add(endpointId);
 
                 socket.emit("subscription:success", {
                     endpointId
                 });
 
             } catch (error) {
+                console.error("Socket subscription error:", error.message);
+
                 socket.emit("subscription:error", {
                     message: "Unable to subscribe to endpoint"
                 });
@@ -61,6 +115,7 @@ const initializeSocket = (httpServer) => {
         });
 
         socket.on("disconnect", () => {
+            clearTimeout(expiryTimer);
             console.log("Socket disconnected:", socket.userId);
         });
     });
