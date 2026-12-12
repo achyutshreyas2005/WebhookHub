@@ -1,0 +1,35 @@
+@'
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Dependencies
+node_modules/
+
+# Production builds
+dist/
+dist-ssr/
+
+# Logs and test coverage
+*.log
+logs/
+coverage/
+
+# Temporary files
+*.tmp
+*.temp
+
+# IDE and operating system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Private keys and certificates
+*.pem
+*.key
+'@ | Set-Content .gitignore
