@@ -2,6 +2,8 @@
 import Endpoint from "../models/Endpoint.js";
 import Capture from "../models/Capture.js";
 
+const MAX_CAPTURE_SKIP = 10_000;
+
 export const getCaptures = async (req, res) => {
     try {
         const { id } = req.params;
@@ -9,7 +11,8 @@ export const getCaptures = async (req, res) => {
         // Verify that this endpoint belongs to the logged-in user.
         const endpoint = await Endpoint.findOne({
             _id: id,
-            ownerId: req.userId
+            ownerId: req.userId,
+            deleting: { $ne: true }
         });
 
         if (!endpoint) {
@@ -20,10 +23,16 @@ export const getCaptures = async (req, res) => {
         }
 
         // Pagination
-        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
         const limit = Math.min(
             100,
             Math.max(1, parseInt(req.query.limit, 10) || 20)
+        );
+        const requestedPage = parseInt(req.query.page, 10);
+        const page = Math.min(
+            Number.isFinite(requestedPage)
+                ? Math.max(1, requestedPage)
+                : 1,
+            Math.floor(MAX_CAPTURE_SKIP / limit) + 1
         );
 
         const skip = (page - 1) * limit;
@@ -88,7 +97,8 @@ export const getCaptureById = async (req, res) => {
         // Verify that this endpoint belongs to the logged-in user
         const endpoint = await Endpoint.findOne({
             _id: id,
-            ownerId: req.userId
+            ownerId: req.userId,
+            deleting: { $ne: true }
         });
 
         if (!endpoint) {
@@ -133,7 +143,8 @@ export const deleteCapture = async (req, res) => {
 
         const endpoint = await Endpoint.findOne({
             _id: id,
-            ownerId: req.userId
+            ownerId: req.userId,
+            deleting: { $ne: true }
         });
 
         if (!endpoint) {

@@ -45,7 +45,8 @@ export const createEndpoint = async (req, res) => {
 export const getEndpoints = async (req, res) => {
     try {
         const endpoints = await Endpoint.find({
-            ownerId: req.userId
+            ownerId: req.userId,
+            deleting: { $ne: true }
         })
         .select("name token createdAt")
         .sort({ createdAt: -1 })
@@ -77,10 +78,16 @@ export const deleteEndpoint = async (req, res) => {
     try {
         const { id } = req.params;
 
-        const endpoint = await Endpoint.findOneAndDelete({
-            _id: id,
-            ownerId: req.userId
-        });
+        const endpoint = await Endpoint.findOneAndUpdate(
+            {
+                _id: id,
+                ownerId: req.userId
+            },
+            {
+                $set: { deleting: true }
+            },
+            { returnDocument: "after" }
+        );
 
         if (!endpoint) {
             return res.status(404).json({
@@ -91,6 +98,12 @@ export const deleteEndpoint = async (req, res) => {
 
         await Capture.deleteMany({
             endpointId: endpoint._id
+        });
+
+        await Endpoint.deleteOne({
+            _id: id,
+            ownerId: req.userId,
+            deleting: true
         });
 
         return res.status(200).json({

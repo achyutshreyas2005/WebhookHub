@@ -2,22 +2,21 @@
 import Endpoint from "../models/Endpoint.js";
 import Capture from "../models/Capture.js";
 import { getIO } from "../sockets/socket.js";
+import { sanitizeHeaders } from "../utils/sanitizeHeaders.js";
 
 const MAX_BODY_SIZE = 64 * 1024;
 
-const sensitiveHeaders = [
-    "authorization",
-    "cookie",
-    "set-cookie",
-    "x-api-key"
-];
-
 export const receiveWebhook = async (req, res) => {
+    let capture;
+
     try {
         const { token } = req.params;
 
         // 1. Find the endpoint using its secret token.
-        const endpoint = await Endpoint.findOne({ token });
+        const endpoint = await Endpoint.findOne({
+            token,
+            deleting: { $ne: true }
+        });
 
         if (!endpoint) {
             return res.status(404).json({
@@ -36,12 +35,8 @@ export const receiveWebhook = async (req, res) => {
             });
         }
 
-        // 3. Remove sensitive headers.
-        const headers = { ...req.headers };
-
-        for (const header of sensitiveHeaders) {
-            delete headers[header];
-        }
+        // 3. Redact credential-bearing headers before persistence and broadcast.
+        const headers = sanitizeHeaders(req.headers);
 
         // 4. Convert body into a readable format.
         const contentType = req.headers["content-type"] || "";
@@ -69,7 +64,7 @@ export const receiveWebhook = async (req, res) => {
             Date.now() + 7 * 24 * 60 * 60 * 1000
         );
 
-        const capture = await Capture.create({
+        capture = await Capture.create({
             endpointId: endpoint._id,
             method: req.method,
             headers,
@@ -79,6 +74,22 @@ export const receiveWebhook = async (req, res) => {
             contentType,
             expiresAt
         });
+
+        // Deletion may have started while this request was being captured.
+        const activeEndpoint = await Endpoint.exists({
+            _id: endpoint._id,
+            deleting: { $ne: true }
+        });
+
+        if (!activeEndpoint) {
+            await Capture.deleteOne({ _id: capture._id });
+
+            return res.status(404).json({
+                status: "error",
+                message: "Webhook endpoint not found"
+            });
+        }
+
         // Notify subscribed dashboard clients
         try {
             getIO()
@@ -107,6 +118,17 @@ export const receiveWebhook = async (req, res) => {
 
     } catch (error) {
         console.error("Webhook capture error:", error.message);
+
+        if (capture) {
+            try {
+                await Capture.deleteOne({ _id: capture._id });
+            } catch (cleanupError) {
+                console.error(
+                    "Webhook capture cleanup failed:",
+                    cleanupError.message
+                );
+            }
+        }
 
         return res.status(503).json({
             status: "error",

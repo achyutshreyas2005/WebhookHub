@@ -102,6 +102,8 @@ webhook/
 │   │   ├── models/
 │   │   ├── routes/
 │   │   ├── sockets/
+│   │   ├── services/
+│   │   ├── utils/
 │   │   ├── app.js
 │   │   └── server.js
 │   ├── tests/
@@ -144,6 +146,23 @@ JWT_EXPIRES_IN=1h
 ```
 
 Use your own secure credentials. Never commit the actual `.env` file.
+
+Request limits can be adjusted with these optional backend environment
+variables. Values must be positive integers.
+
+| Variable | Default | Description |
+|---|---:|---|
+| `AUTH_REGISTER_RATE_WINDOW_MS` | `3600000` | Registration rate-limit window in milliseconds |
+| `AUTH_REGISTER_RATE_MAX` | `10` | Registrations allowed per client IP in the window |
+| `AUTH_LOGIN_RATE_WINDOW_MS` | `900000` | Login rate-limit window in milliseconds |
+| `AUTH_LOGIN_RATE_MAX` | `30` | Login attempts allowed per client IP in the window |
+| `WEBHOOK_RATE_WINDOW_MS` | `60000` | Webhook rate-limit window in milliseconds |
+| `WEBHOOK_RATE_MAX` | `600` | Requests allowed per endpoint token in the window |
+| `CLIENT_URL` | `http://localhost:5173` | Allowed frontend origin for Socket.IO connections |
+
+Limits are maintained in memory per server process. Multi-instance deployments
+should use a shared rate-limit store to enforce a common quota. Requests over a
+limit receive HTTP `429 Too Many Requests` with a `Retry-After` header.
 
 Start the backend:
 
@@ -229,6 +248,8 @@ These routes require JWT authentication and endpoint ownership.
 | DELETE | `/api/endpoints/:id/captures/:captureId` | Delete a capture |
 
 Capture listing supports pagination and HTTP-method filtering.
+The page size is capped at 100 and pagination offsets are capped at 10,000
+captures; excessively large page numbers are clamped to this maximum offset.
 
 ## Real-Time Events
 
@@ -249,6 +270,19 @@ Socket.IO connections authenticate using a JWT supplied in the connection authen
 | `webhook:received` | New webhook capture notification |
 
 Endpoint ownership is verified before allowing a subscription.
+
+## Rate Limits and Deletion Behavior
+
+Authentication limits are applied by the client IP reported by Express.
+Webhook ingestion limits are applied independently per endpoint token, allowing
+one endpoint's traffic to remain isolated from another's. Rate-limit counters
+are process-local and reset when a server process restarts.
+
+Deleting an endpoint first marks it as deleting, which hides it from endpoint
+and capture APIs and rejects new webhook requests and socket subscriptions.
+Captures are removed before the endpoint record is removed. If database cleanup
+fails, the endpoint remains unavailable and the DELETE request returns an error;
+retry the same DELETE request to complete cleanup.
 
 ## Testing
 
@@ -283,8 +317,12 @@ The frontend ESLint check and production build have been successfully verified d
 - Protected API routes use JWT authentication.
 - Endpoint tokens are generated using cryptographically secure random bytes.
 - Endpoint ownership is checked before accessing protected resources.
-- Sensitive request headers are redacted.
+- Standard and credential-bearing request headers are replaced with
+  `[REDACTED]` before capture persistence and are therefore also redacted in REST
+  responses and Socket.IO notifications.
 - Webhook payload size is limited to 64 KB.
+- Authentication and webhook ingestion have configurable per-process rate
+  limits; multi-instance deployments need a shared rate-limit store.
 - Environment files and dependencies are excluded through Git ignore rules.
 
 Treat webhook URLs as bearer capabilities. Avoid sharing them publicly or sending sensitive personal information through test requests.

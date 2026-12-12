@@ -44,6 +44,7 @@ const initializeSocket = (httpServer) => {
         console.log("Authenticated socket connected:", socket.userId);
 
         const joinedRooms = new Set();
+        const pendingSubscriptions = new Set();
 
         // Disconnect when the JWT expires.
         const remainingTime = socket.tokenExpiresAt - Date.now();
@@ -70,47 +71,73 @@ const initializeSocket = (httpServer) => {
                     return;
                 }
 
+                const normalizedEndpointId =
+                    new mongoose.Types.ObjectId(endpointId).toString();
+
                 // Avoid duplicate subscriptions.
-                if (joinedRooms.has(endpointId)) {
+                if (
+                    joinedRooms.has(normalizedEndpointId) ||
+                    pendingSubscriptions.has(normalizedEndpointId)
+                ) {
                     return;
                 }
 
                 // Limit the number of endpoint subscriptions.
-                if (joinedRooms.size >= MAX_SUBSCRIPTIONS) {
+                if (
+                    joinedRooms.size + pendingSubscriptions.size >=
+                    MAX_SUBSCRIPTIONS
+                ) {
                     socket.emit("subscription:error", {
                         message: "Maximum endpoint subscriptions reached"
                     });
                     return;
                 }
 
-                // Verify that the endpoint belongs to this user.
-                const endpoint = await Endpoint.findOne({
-                    _id: endpointId,
-                    ownerId: socket.userId
-                }).select("_id");
+                pendingSubscriptions.add(normalizedEndpointId);
 
-                if (!endpoint) {
-                    socket.emit("subscription:error", {
-                        message: "Endpoint not found or access denied"
+                try {
+                    // Verify that the endpoint belongs to this user.
+                    const endpoint = await Endpoint.findOne({
+                        _id: normalizedEndpointId,
+                        ownerId: socket.userId,
+                        deleting: { $ne: true }
+                    }).select("_id");
+
+                    if (!endpoint) {
+                        socket.emit("subscription:error", {
+                            message: "Endpoint not found or access denied"
+                        });
+                        return;
+                    }
+
+                    if (!socket.connected) {
+                        return;
+                    }
+
+                    const room = `endpoint:${endpoint._id}`;
+
+                    await socket.join(room);
+
+                    if (!socket.connected) {
+                        await socket.leave(room);
+                        return;
+                    }
+
+                    joinedRooms.add(normalizedEndpointId);
+                    socket.emit("subscription:success", {
+                        endpointId: normalizedEndpointId
                     });
-                    return;
+                } finally {
+                    pendingSubscriptions.delete(normalizedEndpointId);
                 }
-
-                const room = `endpoint:${endpoint._id}`;
-
-                socket.join(room);
-                joinedRooms.add(endpointId);
-
-                socket.emit("subscription:success", {
-                    endpointId
-                });
-
             } catch (error) {
                 console.error("Socket subscription error:", error.message);
 
-                socket.emit("subscription:error", {
-                    message: "Unable to subscribe to endpoint"
-                });
+                if (socket.connected) {
+                    socket.emit("subscription:error", {
+                        message: "Unable to subscribe to endpoint"
+                    });
+                }
             }
         });
 

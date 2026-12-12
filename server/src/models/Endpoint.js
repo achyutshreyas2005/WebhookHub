@@ -20,6 +20,11 @@ const endpointSchema = new mongoose.Schema(
             type: String,
             required: true,
             unique: true
+        },
+
+        deleting: {
+            type: Boolean,
+            default: false
         }
     },
     {
